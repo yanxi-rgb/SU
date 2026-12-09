@@ -46,13 +46,25 @@ export function openPlayer(root, o) {
     if (Date.now() - lastSave > 5000) { lastSave = Date.now(); o.onPos?.(t); }
   };
 
-  // 预备下一段到另一个 video
-  async function prep(after) {
+  // 预备下一段：先定段号、清空另一个 video（放掉解码器）；本段剩 PRE 秒才真正载入，免得两个解码器同时开（1.3.19）
+  const PRE = 8;
+  let prepped = false;
+  function prep(after) {
     nextK = pick(after);
+    prepped = false;
     const b = vs[1 - cur];
-    if (nextK < 0) { b.removeAttribute('src'); return; }
-    const u = await url(nextK);
-    if (!alive || !u) return;
+    b.removeAttribute('src'); b.load();
+    tidy();
+    maybeLoad();
+  }
+  async function maybeLoad() {
+    if (prepped || nextK < 0 || k < 0) return;
+    const a = vs[cur];
+    if ((a.duration || segs[k]) - (a.currentTime || 0) > PRE) return;
+    prepped = true;
+    const j = nextK, u = await url(j);
+    if (!alive || !u || j !== nextK) return;
+    const b = vs[1 - cur];
     b.src = u; b.load();
     tidy();
   }
@@ -75,11 +87,18 @@ export function openPlayer(root, o) {
   const seek = t => { t = Math.max(0, Math.min(total - 0.3, t)); const j = kOf(t); if (j === k) { vs[cur].currentTime = t - starts[j]; tick(); } else jump(j, t - starts[j]); };
 
   vs.forEach((v, i) => {
-    v.ontimeupdate = () => { if (i === cur) tick(); };
-    v.onended = () => {
+    v.ontimeupdate = () => { if (i === cur) { tick(); maybeLoad(); } };
+    v.onended = async () => {
       if (i !== cur || !alive) return;
       if (nextK < 0) { paused = true; showBtns(); showUi(); o.onPos?.(0); o.onEnd?.(); return; }
       const a = vs[cur], b = vs[1 - cur];
+      if (!b.getAttribute('src')) {   // 还没载入（段太短或刚跳转）：现在载
+        prepped = true;
+        const u = await url(nextK);
+        if (!alive) return;
+        if (!u) return jump(nextK, 0);
+        b.src = u; b.load();
+      }
       b.addEventListener('playing', () => { b.classList.add('cur'); a.classList.remove('cur'); }, { once: true });
       cur = 1 - cur; k = nextK;
       if (!paused) go(b);

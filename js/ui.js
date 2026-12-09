@@ -5,7 +5,7 @@ import { openHypno } from './hypno.js';
 import { openReader } from './reader.js';
 import { openPlayer } from './player.js';
 
-const APP_VER = '1.3.18';
+const APP_VER = '1.3.19';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const app = () => $('#app');
