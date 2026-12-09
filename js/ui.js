@@ -5,7 +5,7 @@ import { openHypno } from './hypno.js';
 import { openReader } from './reader.js';
 import { openPlayer } from './player.js';
 
-const APP_VER = '1.3.19';
+const APP_VER = '1.3.20';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const app = () => $('#app');
@@ -279,6 +279,9 @@ function viewHome() {
     <button class="btn ${ci ? 'ghost' : ''}" data-act="checkin" data-k="normal" ${ci ? 'disabled' : ''}>${ci ? '已签到' : '签到'}｜${E.checkinStreak('normal')}%</button>
     <button class="btn ${cc ? 'ghost' : ''}" data-act="checkin" data-k="chastity" ${cc ? 'disabled' : ''}>${cc ? '贞操已签' : '贞操签到'}｜${E.checkinStreak('chastity')}%</button>
   </div>`;
+  // 每日惊喜：没开始、今天还没做完才放最上面
+  const sv = E.surpriseView();
+  if (sv && !E.runOf(sv.key)) out += E.doneToday(sv.key) ? `<p class="muted small">今日惊喜已完成 ✓</p>` : `<h3>今日惊喜 🎁</h3>` + taskCard(sv, { showEnt: false });
   // 待配合
   const pm = E.pendingMods();
   if (pm.length) {
@@ -301,7 +304,7 @@ function viewHome() {
   if (pend.length) out += `<div class="notice" data-act="tab" data-k="pun">${pend.length} 项惩罚待做，每项会扣完成任务时的学分 →</div>`;
   // 可开始
   // 做过的（课堂／课程／学位）不再自动列出：要重复当练习，去该课堂里找（用户 2026-11-23）；月份课从本月排起
-  const list = E.startableNow(v => !v.parentId && !(['Class', 'Course', 'Degree'].includes(v.entType) && E.doneEver(v.key)))
+  const list = E.startableNow(v => !v.parentId && v.entType !== 'Surprise' && !(['Class', 'Course', 'Degree'].includes(v.entType) && E.doneEver(v.key)))
     .sort((a, b) => (monthOf(a.e) ? monthRank(a.e) : -1) - (monthOf(b.e) ? monthRank(b.e) : -1));
   out += `<h3>现在可以开始 <span class="muted small">${list.length} 项</span></h3>`;
   if (!list.length) out += `<p class="muted">没有。去「课堂」加入课堂。</p>`;
@@ -740,6 +743,7 @@ function viewSettings() {
     <label class="field"><span>手动加难 ×<b id="manualv">${s.manual}</b></span><input type="range" min="1" max="2" step="0.1" value="${s.manual}" data-set="manual"></label>
     ${selx('schedule', '排课', [['free', '自由：哪天都能做'], ['fixed', '固定：课堂任务只在排定的星期能做']])}
     ${tg('strictItems', '道具检查从严', '关掉的话，缺道具只提示、不挡')}
+    ${tg('surprise', '每日惊喜任务', '每天在首页抽一项单人小任务；不做不罚，开始了放弃才罚')}
     ${selx('preferVariant', '有多种玩法时默认', [['default_variant', '一般'], ['metronome_variant', '节拍器'], ['beattrack_variant', '节拍轨'], ['affirmations_variant', '暗示语']])}
     <h3>计时</h3>
     ${tg('timer', '持续任务要计时', '关掉就随时可按完成')}
@@ -1073,6 +1077,7 @@ async function showGame(rid) {
       setLang: l => { E.S.settings.affLang = l; save(); },
       voice: (id, l) => playVoice(`aff_${l}_${id}`), stop: stopVoice
     },
+    dirty: { lines: E.C.dirtyTalk || [], voice: id => playVoice(`dt_zh_${id}`), stop: stopVoice },
     onDone: () => {
       r.gameDone = true;
       closeGame(true);
@@ -1110,14 +1115,21 @@ async function showHypno(rid) {
   const affs = E.C.affirmations || [], byN = new Map(affs.map(a => [a.n, a.id]));
   const allImgs = Object.keys(imgIdx).filter(k => k.startsWith('hyp_')), imgs = {};
   for (const k of allImgs) { const id = byN.get(parseInt(k.slice(4))); if (id) (imgs[id] ||= []).push(k); }
+  // 第 109 句起没有自己的图：借 img 那一句的图（和视频）
+  for (const a of affs) if (a.img && !imgs[a.id] && imgs[byN.get(a.img)]) imgs[a.id] = imgs[byN.get(a.img)];
   // 图生视频 hypm_<句号><版本>：和图同名，有视频的图就放视频
   const vids = new Set(allImgs.filter(k => imgIdx['hypm_' + k.slice(4)]));
   // 长视频片段 hypc_<片段名>（T1…T9 变身、A<k>in／loop／out 动作）
   const chain = new Set(Object.keys(imgIdx).filter(k => k.startsWith('hypc_')).map(k => k.slice(5)));
   // 还没配到图的句子（如第 83 句）先不念，等图补进包里自动加入；包里完全没催眠图时照旧全念
-  const lines = allImgs.length ? affs.filter(a => imgs[a.id]) : affs;
+  let lines = allImgs.length ? affs.filter(a => imgs[a.id]) : affs;
+  // 包里有暗示语配音时，还没配音的新句先不念（免得空等）；配音补进来自动加入
+  if (Object.keys(audIdx).some(k => k.startsWith('aff_'))) {
+    const vl = lines.filter(a => audIdx[`aff_zh_${a.id}`] || audIdx[`aff_en_${a.id}`]);
+    if (vl.length >= 20) lines = vl;
+  }
   gameStop = openHypno(g, {
-    lines, imgs, allImgs, vids, chain, voice: H.voice || [],
+    lines, imgs, allImgs, vids, chain, voice: H.voice || [], hasAudio: k => !!audIdx[k],
     tags: r.tags || [], video: hy.video, punish: hy.punish, open: hy.open, sec: hy.sec,
     lang: E.S.settings.affLang || 'zh', setLang: l => { E.S.settings.affLang = l; save(); },
     rem: () => E.runById(rid) ? E.remaining(r) : 0,

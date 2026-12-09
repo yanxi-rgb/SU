@@ -2,8 +2,17 @@
 // 时长一律跟任务计时器走：诱导 → 暗示语轮播 → 结尾，结尾按配音实际长度倒推，最后一个字落在“时间到”。
 // 时间按真实钟点算（o.rem() 每步重读），切出去再回来会接到该在的段落；暂停＝任务暂停。
 
-const VOICE = { intro: [1, 2, 3, 4, 5, 6, 7, 8, 9], introShort: [1, 3, 5, 8, 9], introMini: [1, 8], deep: [10, 11, 12, 13, 14, 15],
-  outro: [16, 17, 18, 19], outroPun: [17, 20, 21], outroMini: [18, 19], outroPunMini: [20, 21], back: [10, 5] };
+// 催眠引导语：开头、结尾各有三套，每次各抽一套（有配音时只抽整套都配好的）；加深句整池打乱轮流
+const VOICE_SETS = [
+  { intro: [1, 2, 3, 4, 5, 6, 7, 8, 9], introShort: [1, 3, 5, 8, 9], introMini: [1, 8],
+    outro: [16, 17, 18, 19], outroPun: [17, 20, 21], outroMini: [18, 19], outroPunMini: [20, 21] },
+  { intro: [22, 23, 24, 25, 26, 27, 28, 29, 30], introShort: [22, 23, 25, 29, 30], introMini: [22, 29],
+    outro: [52, 53, 54, 55], outroPun: [53, 60, 61], outroMini: [54, 55], outroPunMini: [60, 61] },
+  { intro: [31, 32, 33, 34, 35, 36, 37, 38, 39], introShort: [31, 33, 35, 38, 39], introMini: [31, 38],
+    outro: [56, 57, 58, 59], outroPun: [57, 62, 63], outroMini: [58, 59], outroPunMini: [62, 63] }
+];
+const VOICE_DEEP = [10, 11, 12, 13, 14, 15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51];
+const VOICE_BACK = [10, 5];
 const GAP = 0.9;          // 句与句之间（秒）
 const DEEP_EVERY = 8;     // 每几句暗示语插一句加深（测试页可用 o.deepEvery 改小）
 const FULL_INTRO_MIN = 8; // 任务不到 8 分钟用短诱导
@@ -453,8 +462,14 @@ export function openHypno(root, o) {
   // —— 流程 ——
   let phase = 'intro', idx = 0, count = 0, deepI = 0, beatI = 0, outroLen = 0, paused = false;
   const mini = !o.open && total() < MINI_MIN * 60;
-  const introList = () => mini ? VOICE.introMini : total() >= FULL_INTRO_MIN * 60 ? VOICE.intro : VOICE.introShort;
-  let outroList = o.punish ? (mini ? VOICE.outroPunMini : VOICE.outroPun) : (mini ? VOICE.outroMini : VOICE.outro);
+  // 有配音（第 1 句配好了）就只抽整套都配好的；还没配音的新句不会冷场
+  const voiced = n => !o.hasAudio || !o.hasAudio(vkey(1)) || o.hasAudio(vkey(n));
+  const pickSet = keys => { const ok = VOICE_SETS.filter(s => keys.every(k => s[k].every(voiced))); return ok.length ? ok[Math.floor(Math.random() * ok.length)] : VOICE_SETS[0]; };
+  const VI = pickSet(['intro', 'introShort', 'introMini']);
+  const VO = pickSet(['outro', 'outroPun', 'outroMini', 'outroPunMini']);
+  let VDEEP = shuffle(VOICE_DEEP.filter(voiced)); if (!VDEEP.length) VDEEP = VOICE_DEEP.slice();
+  const introList = () => mini ? VI.introMini : total() >= FULL_INTRO_MIN * 60 ? VI.intro : VI.introShort;
+  let outroList = o.punish ? (mini ? VO.outroPunMini : VO.outroPun) : (mini ? VO.outroMini : VO.outro);
   let outroLens = [], beatPre = null;
   if (started() > 90) { phase = 'back'; }  // 中途才打开：短短拉回去就进主体
 
@@ -488,7 +503,7 @@ export function openHypno(root, o) {
     if (remain() <= 0 && !o.open) return end();
     if (phase === 'back' || phase === 'intro') {
       if (phase === 'intro' && idx === 0) startTransform();
-      const list = phase === 'back' ? VOICE.back : introList();
+      const list = phase === 'back' ? VOICE_BACK : introList();
       while (idx < list.length) {
         const need = await lineLen(list[idx]);
         if (!alive()) return;
@@ -501,7 +516,7 @@ export function openHypno(root, o) {
     if (phase === 'body') {
       for (;;) {
         if (count && count % every === 0 && deepI < count / every) {
-          const n = VOICE.deep[deepI % VOICE.deep.length];
+          const n = VDEEP[deepI % VDEEP.length];
           const need = await lineLen(n);
           if (!alive()) return;
           if (!o.open && remain() - outroLen < need) break;

@@ -16,7 +16,7 @@ export const TYPE_LABEL = {
   MODIFIER_TASK: '附加条件', METRONOME_MINIGAME_TASK: '节拍器', BEATTRACK_MINIGAME_TASK: '节拍轨',
   AFFIRMATIONS_TASK: '暗示语', OBEDIENCE_MINIGAME_TASK: '服从口令', ESTIM_TASK: '电刺激'
 };
-export const ENT_LABEL = { Class: '课堂', Course: '课程', Degree: '学位', Club: '社团', Punishment: '惩罚' };
+export const ENT_LABEL = { Class: '课堂', Course: '课程', Degree: '学位', Club: '社团', Punishment: '惩罚', Surprise: '惊喜' };
 export const TIER_LABEL = ['特别', '初级', '中级', '高级', '专家'];
 export const PUN_TIER_LABEL = ['', '轻度', '中度', '重度'];
 const MINIGAMES = new Set(['METRONOME_MINIGAME_TASK', 'BEATTRACK_MINIGAME_TASK', 'AFFIRMATIONS_TASK', 'OBEDIENCE_MINIGAME_TASK']);
@@ -42,7 +42,8 @@ export function loadContent(data) {
       (series[s] = series[s] || []).push(e.id);
     }
   }
-  for (const k in series) series[k].sort((a, b) => (ent[a].tier || 0) - (ent[b].tier || 0));
+  // 同级按编号排（声色学系一门课 5 堂，第 4、5 堂都是专家级）
+  for (const k in series) series[k].sort((a, b) => (ent[a].tier || 0) - (ent[b].tier || 0) || a.localeCompare(b, 'en', { numeric: true }));
   C = { ...data, ent, items, series, rules: data.rules };
   return C;
 }
@@ -67,13 +68,13 @@ export function newState() {
     settings: {
       ph: {}, mode: 'replica', progressive: true, manual: 1.0, schedule: 'free',
       timer: true, autoComplete: false, pauseLimit: false, dayStartHour: 0, lockMin: 5, strictItems: true,
-      onlyDoable: false, sound: true, vibrate: true, preferVariant: 'default_variant', wakeLock: true, affLang: 'zh'
+      onlyDoable: false, sound: true, vibrate: true, preferVariant: 'default_variant', wakeLock: true, affLang: 'zh', surprise: true
     },
     credits: 0, tier: 1, owned: {}, wearing: {},
     enrolled: {}, clubs: {}, done: {}, runs: [], mods: [], puns: [],
     checkin: { day: null, streak: 0 }, chastity: { day: null, streak: 0 },
     inf: { day: null, uses: 0, mood: 0 },
-    day: null, seq: 1, log: [], onboarded: false, graduations: [], read: {}
+    day: null, seq: 1, log: [], onboarded: false, graduations: [], read: {}, surprise: null
   };
 }
 
@@ -403,7 +404,7 @@ export function pendingPenalty() {
 }
 
 export function creditsFor(V) {
-  if (V.entType !== 'Class' || V.parentId) return { final: 0 };
+  if ((V.entType !== 'Class' && V.entType !== 'Surprise') || V.parentId) return { final: 0 };  // 每日惊喜照初级课堂给学分
   const tier = V.e.tier || 1;
   const base = V.isExam ? va(tier) * R().examMult : va(tier);
   const st = outfitStats();
@@ -444,6 +445,7 @@ export const isMember = eid => {
   const e = C.ent[eid];
   if (e.type === 'Club') return !!S.clubs[eid];
   if (e.type === 'Punishment') return S.puns.some(p => p.ent === eid);
+  if (e.type === 'Surprise') return !!S.settings.surprise;
   return S.enrolled[eid]?.status === 'active';
 };
 export const graduated = eid => S.enrolled[eid]?.status === 'done';
@@ -465,7 +467,7 @@ export function courseClasses(cid) {
     if (C.ent[p]?.type === 'Class' && !out.has(p)) { out.add(p); walk(p); }
   });
   walk(cid);
-  return [...out].sort((a, b) => (C.ent[a].tier || 0) - (C.ent[b].tier || 0));
+  return [...out].sort((a, b) => (C.ent[a].tier || 0) - (C.ent[b].tier || 0) || a.localeCompare(b, 'en', { numeric: true }));
 }
 export const degreeCourses = did => (C.ent[did]?.prerequisites || []).filter(p => C.ent[p]?.type === 'Course');
 export const nextClass = cid => entities('Class').find(c => (c.prerequisites || []).includes(cid))?.id || null;
@@ -585,6 +587,9 @@ export function check(V, { ignoreConflicts = false, extra = [], practice = false
   } else if (e.type === 'Club') {
     if (!S.clubs[V.eid]) why.push('未加入社团');
     if (V.perkId && !S.clubs[V.eid]?.perks?.[V.perkId]) why.push('福利未开启');
+  } else if (e.type === 'Surprise') {
+    if (!S.settings.surprise) why.push('每日惊喜已关掉');
+    else if (V.tid !== surpriseToday()) why.push('不是今天的惊喜');
   } else {
     if (!isMember(V.eid)) { if (!(prac && graduated(V.eid))) why.push(graduated(V.eid) ? '已结业' : '未加入'); }
     else if (e.type === 'Class' && !classDayOk(V.eid)) why.push('今天不排课');
@@ -724,7 +729,10 @@ function gameConfig(V, R0) {
     const es = V.aff?.entries || [];
     const n = es.reduce((a, e) => a + (e.repetitions || 0), 0) || 5;
     const tags = [...new Set(es.flatMap(e => e.tags || []))];
-    return { kind: 'affirm', tags: tags.length ? tags : ['ANY'], total: Math.min(50, Math.max(1, V.aff?.isAffectedByDifficulty ? Math.round(n * m) : n)) };
+    const g = { kind: 'affirm', tags: tags.length ? tags : ['ANY'], total: Math.min(50, Math.max(1, V.aff?.isAffectedByDifficulty ? Math.round(n * m) : n)) };
+    // 淫语朗读（声色学系）：dirty＝用淫语句库；sets＝只抽这几组；ids＝照这几句的顺序轮；silent＝不放配音，只出字自己念
+    if (V.aff?.dirty) Object.assign(g, { dirty: true, sets: V.aff.sets || null, ids: V.aff.ids || null, silent: !!V.aff.silent });
+    return g;
   }
   if (V.type === 'OBEDIENCE_MINIGAME_TASK') {
     const n = Math.max(1, Math.round(R0.P.commands?.num || 5));
@@ -871,7 +879,7 @@ export function fail(rid, { noPenalty = false, reason = '' } = {}) {
       const c = R().punAbandonCost[tier - 1];
       S.credits = q25(S.credits - c); msg += '，扣 ' + c + ' 学分';
     }
-  } else if (!noPenalty && !run.parentRid && (run.entType === 'Class' || run.entType === 'Course' || run.entType === 'Degree')) {
+  } else if (!noPenalty && !run.parentRid && (run.entType === 'Class' || run.entType === 'Course' || run.entType === 'Degree' || run.entType === 'Surprise')) {
     const tags = C.ent[run.eid]?.tags || [];
     rollPunishments(1, null, tags, '任务失败');
   }
@@ -1107,6 +1115,27 @@ export function rollover(now = Date.now()) {
 // ———————————————— 杂项 ————————————————
 
 export function stripTags(s) { return String(s || '').replace(/<[^>]+>/g, ''); }
+
+// ———————————————— 每日惊喜（2026-12-09）：单人任务池每天抽一项；最近抽过的先不抽，缺道具的不抽 ————————————————
+export function surpriseToday() {
+  const e = entities('Surprise')[0];
+  if (!e) return null;
+  const today = dayKey(), cur = S.surprise;
+  if (cur?.day === today && e.tasks[cur.tid]) return cur.tid;
+  const all = Object.keys(e.tasks), recent = cur?.recent || [];
+  const ok = id => itemsCheck(view(e.id, id).requiredItems).ok;
+  let pool = all.filter(id => !recent.includes(id) && ok(id));
+  if (!pool.length) pool = all.filter(ok);
+  if (!pool.length) pool = all;
+  const tid = pool[Math.floor(Math.random() * pool.length)];
+  S.surprise = { day: today, tid, recent: [tid, ...recent].slice(0, Math.max(0, Math.min(20, all.length - 1))) };
+  return tid;
+}
+export function surpriseView() {
+  if (!S.settings.surprise) return null;
+  const e = entities('Surprise')[0], tid = surpriseToday();
+  return tid ? view(e.id, tid) : null;
+}
 
 export function startableNow(filter = () => true) {
   const out = [];

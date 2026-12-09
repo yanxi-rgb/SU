@@ -142,11 +142,16 @@ export function openGame(cfg, root, opts) {
 
   else if (cfg.kind === 'affirm') {
     // 原站：先倒数 3 秒，一次一句，每次换一句（不连着重复），按长短给念的时间后自动换
-    const A = opts.affirm || {};
+    // 淫语朗读（cfg.dirty）：同一套流程，换淫语句库、只有中文；ids 照顺序轮，silent 不放配音
+    const D = cfg.dirty ? (opts.dirty || {}) : null;
+    const A = D ? { lines: D.lines, lang: 'zh', voice: cfg.silent ? null : id => D.voice(id), stop: D.stop } : (opts.affirm || {});
     const all = A.lines || [];
     const tags = cfg.tags || ['ANY'];
-    let pool = tags.includes('ANY') ? all : all.filter(a => (a.tags || []).some(t => tags.includes(t)));
+    let pool = D ? (cfg.ids ? cfg.ids.map(id => all.find(a => a.id === id)).filter(Boolean)
+      : cfg.sets ? all.filter(a => cfg.sets.includes(a.set)) : all)
+      : tags.includes('ANY') ? all : all.filter(a => (a.tags || []).some(t => tags.includes(t)));
     if (!pool.length) pool = all.length ? all : [{ id: '', zh: '我是乖女孩', en: 'I am a good girl' }];
+    const ordered = !!(D && cfg.ids);
     let lang = A.lang === 'en' ? 'en' : 'zh';
     let n = 0, cur = null, token = 0, paused = false;
     const bar = el('div', 'aff-bar'), fill = el('i');
@@ -154,16 +159,16 @@ export function openGame(cfg, root, opts) {
     box.insertBefore(bar, btns);
     pulse.remove();
     const langBtn = el('button', 'btn ghost aff-lang');
-    box.appendChild(langBtn);
+    if (!D) box.appendChild(langBtn);
     const readSec = (t, l) => {
       const k = l === 'en' ? t.split(/\s+/).filter(Boolean).length * 0.4 : t.replace(/[\s，、。：；！？「」,.]/g, '').length * 0.28;
-      return Math.min(12, Math.max(2.5, k + 1.5));
+      return Math.min(12, Math.max(2.5, (D ? k * 1.3 : k) + 1.5));  // 淫语带喘、拖长，多给一点
     };
     const paint = () => {
       langBtn.textContent = lang === 'zh' ? '中文 ⇄ EN' : 'EN ⇄ 中文';
       if (!cur) return;
       big.textContent = cur[lang];
-      sub.textContent = cur[lang === 'zh' ? 'en' : 'zh'];
+      sub.textContent = D ? '' : cur[lang === 'zh' ? 'en' : 'zh'];
     };
     const say = async () => {
       const my = ++token;
@@ -188,7 +193,8 @@ export function openGame(cfg, root, opts) {
         return;
       }
       let c;
-      do c = pool[Math.floor(Math.random() * pool.length)]; while (pool.length > 1 && c === cur);
+      if (ordered) c = pool[n % pool.length];
+      else do c = pool[Math.floor(Math.random() * pool.length)]; while (pool.length > 1 && c === cur);
       cur = c; n++;
       head.textContent = `第 ${n}／${cfg.total} 句`;
       say();
@@ -201,7 +207,7 @@ export function openGame(cfg, root, opts) {
     const go = () => {
       clearBtns();
       let left = 3;
-      big.textContent = left; sub.textContent = '听完跟着大声念出来';
+      big.textContent = left; sub.textContent = D && cfg.silent ? '看着字，自己念出来' : '听完跟着大声念出来';
       every(() => { left--; if (left > 0) big.textContent = left; else next(); }, 1000);
       button('念完了，下一句', () => { if (cur) next(); }, 'primary');
       button('再听一次', () => { if (cur) { paused = false; pb.textContent = '暂停'; say(); } });
@@ -212,9 +218,10 @@ export function openGame(cfg, root, opts) {
         if (paused) { token++; stopAll(); sub.textContent = '暂停中'; } else say();
       });
     };
-    head.textContent = '自我暗示语';
+    head.textContent = D ? '淫语朗读' : '自我暗示语';
     big.textContent = cfg.total + ' 句';
-    sub.textContent = '每句先听，再跟着大声念出来；左上角可切换中文／英文';
+    sub.textContent = !D ? '每句先听，再跟着大声念出来；左上角可切换中文／英文'
+      : cfg.silent ? '不放配音：看着字自己念，念完按「下一句」' : '每句先听配音，再跟着念；小声念也算数';
     paint();
     button('开始', go, 'primary');
   }
