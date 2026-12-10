@@ -68,7 +68,7 @@ export function newState() {
     settings: {
       ph: {}, mode: 'replica', progressive: true, manual: 1.0, schedule: 'free',
       timer: true, autoComplete: false, pauseLimit: false, dayStartHour: 0, lockMin: 5, strictItems: true,
-      onlyDoable: false, sound: true, vibrate: true, preferVariant: 'default_variant', wakeLock: true, affLang: 'zh', surprise: true
+      onlyDoable: false, sound: true, vibrate: true, preferVariant: 'default_variant', wakeLock: true, affLang: 'zh', surprise: true, autoCheckin: true
     },
     credits: 0, tier: 1, owned: {}, wearing: {},
     enrolled: {}, clubs: {}, done: {}, runs: [], mods: [], puns: [],
@@ -200,7 +200,8 @@ export function difficulty(V) {
     if (f.type === 'requirements' && f.operation === 'increase' && (!f.activityType || f.activityType === V.activity)) base += (f.value || 0) / 100;
   }
   if (S.settings.progressive) base += R().progressiveStep * (S.done[V.key]?.count || 0);
-  return Math.round(base * (S.settings.manual || 1) * 100) / 100;
+  // 12-10 用户：「上限最多翻倍，不然就没完没了」（渐进难度没上限，30 分钟会涨到 3 小时）
+  return Math.min(R().diffCap || 2, Math.round(base * (S.settings.manual || 1) * 100) / 100);
 }
 
 export function applyParams(params, mult) {
@@ -405,7 +406,7 @@ export function pendingPenalty() {
 
 export function creditsFor(V) {
   if ((V.entType !== 'Class' && V.entType !== 'Surprise') || V.parentId) return { final: 0 };  // 每日惊喜照初级课堂给学分
-  const tier = V.e.tier || 1;
+  const tier = V.entType === 'Surprise' ? Math.max(2, V.e.tier || 1) : (V.e.tier || 1);  // 12-10 用户：惊喜多给学分（2）
   const base = V.isExam ? va(tier) * R().examMult : va(tier);
   const st = outfitStats();
   const top = Math.max(0, ...Object.values(st));
@@ -1047,10 +1048,30 @@ export function checkin(kind) {
   const c = kind === 'chastity' ? S.chastity : S.checkin;
   const today = dayKey();
   if (c.day === today) return false;
+  // 12-10 断签时记下原本的连续天数，当天可以用学分补签（只限普通签到，断 1～makeupMaxDays 天）
+  const missed = c.day ? daysBetween(c.day, today) - 1 : 0;
+  if (kind !== 'chastity' && c.streak > 0 && missed >= 1 && missed <= (R().makeupMaxDays || 7)) c.lost = { day: today, streak: c.streak, missed };
+  else delete c.lost;
   c.streak = c.day === yesterday(today) ? c.streak + 1 : 1;
   c.day = today;
   log((kind === 'chastity' ? '贞操签到' : '签到') + '，连续 ' + c.streak + ' 天');
   return true;
+}
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400e3);
+export function makeupInfo() {
+  const L = S.checkin.lost;
+  if (!L || L.day !== dayKey()) return null;
+  return { missed: L.missed, cost: L.missed * (R().makeupCost || 2), streak: L.streak + L.missed + 1 };
+}
+export function makeup() {
+  const m = makeupInfo();
+  if (!m) return { ok: false, why: '今天没有可补签的' };
+  if (S.credits < m.cost) return { ok: false, why: '学分不够（要 ' + m.cost + '）' };
+  S.credits = q25(S.credits - m.cost);
+  S.checkin.streak = m.streak;
+  delete S.checkin.lost;
+  log('用 ' + m.cost + ' 学分补签 ' + m.missed + ' 天，连续 ' + m.streak + ' 天');
+  return { ok: true, ...m };
 }
 export const checkinStreak = kind => checkinPct(kind === 'chastity' ? S.chastity : S.checkin);
 
@@ -1080,6 +1101,8 @@ export function infMood(delta) { S.inf.mood = Math.max(-100, Math.min(100, S.inf
 export function tick(now = Date.now()) {
   const events = [];
   rollover(now);
+  // 12-10 用户：签到改自动，打开 App（解锁后在用）就算签到；贞操签到仍要手动
+  if (S.settings.autoCheckin !== false && S.checkin.day !== dayKey(now) && checkin('normal')) events.push('checkin');
   for (const run of [...S.runs]) {
     if (!runById(run.rid)) continue;
     const rem = remaining(run, now);

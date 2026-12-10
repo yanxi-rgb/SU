@@ -5,7 +5,7 @@ import { openHypno } from './hypno.js';
 import { openReader } from './reader.js';
 import { openPlayer } from './player.js';
 
-const APP_VER = '1.3.20';
+const APP_VER = '1.3.21';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const app = () => $('#app');
@@ -276,9 +276,11 @@ function viewHome() {
   if (updReady) out += `<div class="notice" data-act="applyUpd">新版程序已下载，点这里更新（要再输入 PIN）→</div>`;
   const ci = S.checkin.day === E.dayKey(), cc = S.chastity.day === E.dayKey();
   out += `<div class="row gap">
-    <button class="btn ${ci ? 'ghost' : ''}" data-act="checkin" data-k="normal" ${ci ? 'disabled' : ''}>${ci ? '已签到' : '签到'}｜${E.checkinStreak('normal')}%</button>
+    <button class="btn ${ci ? 'ghost' : ''}" data-act="checkin" data-k="normal" ${ci ? 'disabled' : ''}>${ci ? (S.settings.autoCheckin !== false ? '已自动签到' : '已签到') : '签到'}｜${E.checkinStreak('normal')}%</button>
     <button class="btn ${cc ? 'ghost' : ''}" data-act="checkin" data-k="chastity" ${cc ? 'disabled' : ''}>${cc ? '贞操已签' : '贞操签到'}｜${E.checkinStreak('chastity')}%</button>
   </div>`;
+  const mk = E.makeupInfo();  // 12-10：断签当天可用学分补签
+  if (mk) out += `<div class="notice" data-act="makeup">断签 ${mk.missed} 天：花 ${mk.cost} 学分补签，连续天数接回 ${mk.streak} 天 →</div>`;
   // 每日惊喜：没开始、今天还没做完才放最上面
   const sv = E.surpriseView();
   if (sv && !E.runOf(sv.key)) out += E.doneToday(sv.key) ? `<p class="muted small">今日惊喜已完成 ✓</p>` : `<h3>今日惊喜 🎁</h3>` + taskCard(sv, { showEnt: false });
@@ -739,10 +741,11 @@ function viewSettings() {
   const selx = (k, label, opts) => `<label class="field"><span>${label}</span><select data-set="${k}">${opts.map(([v, l]) => `<option value="${v}" ${String(s[k]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
   return `<h3>规则</h3>
     ${selx('mode', '同时进行', [['replica', '复刻版：主动任务一次一个，被动可叠，撞部位就挡'], ['original', '原版：同一门课的非并行任务不能同时做']])}
-    ${tg('progressive', '渐进难度', '同一任务每做一次，难度 +20%')}
+    ${tg('progressive', '渐进难度', '同一任务每做一次，难度 +20%；总难度最多 ×2')}
     <label class="field"><span>手动加难 ×<b id="manualv">${s.manual}</b></span><input type="range" min="1" max="2" step="0.1" value="${s.manual}" data-set="manual"></label>
     ${selx('schedule', '排课', [['free', '自由：哪天都能做'], ['fixed', '固定：课堂任务只在排定的星期能做']])}
     ${tg('strictItems', '道具检查从严', '关掉的话，缺道具只提示、不挡')}
+    ${tg('autoCheckin', '自动签到', '打开 App 就算签到；断签当天可用学分补签（每天 2 学分，最多补 7 天）')}
     ${tg('surprise', '每日惊喜任务', '每天在首页抽一项单人小任务；不做不罚，开始了放弃才罚')}
     ${selx('preferVariant', '有多种玩法时默认', [['default_variant', '一般'], ['metronome_variant', '节拍器'], ['beattrack_variant', '节拍轨'], ['affirmations_variant', '暗示语']])}
     <h3>计时</h3>
@@ -1241,6 +1244,11 @@ const ACT = {
   ent(d) { openSheet({ kind: 'ent', id: d.id }); },
   modMatch() { showModMatch = !showModMatch; render(); },
   checkin(d) { E.checkin(d.k === 'chastity' ? 'chastity' : 'normal'); refresh(); },
+  makeup() {
+    const m = E.makeupInfo(); if (!m) return;
+    if (!confirm(`花 ${m.cost} 学分补签 ${m.missed} 天？`)) return;
+    const r = E.makeup(); toast(r.ok ? `已补签，连续 ${r.streak} 天` : r.why); refresh();
+  },
   async join(d) {
     const e = E.C.ent[d.id];
     if (e.type === 'Degree') {
